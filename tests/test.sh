@@ -71,6 +71,42 @@ expect_pixel "$dir/out.tga" 40 3 "0 178 178" "--valve without shadows"
 [ "$(pixel "$dir/out.tga" 40 3)" != "0 178 178" ] || fail "--valve changes the shadows"
 expect_error "--valve without alpha heights" "$dir/ramp.pgm" --valve 8
 
+# The --ao- options turn on ambient occlusion and only change alpha. The middle column of the valley is 100 lower.
+awk 'BEGIN { print "P5 9 9 255"; for (i = 0; i < 81; ++i) printf "%s", i % 9 == 4 ? "\024" : "x" }' > "$dir/valley.pgm"
+alpha_of()
+{
+    "$tool" "$dir/valley.pgm" -o "$dir/out.tga" --scale 8 "$@" > "$dir/log" 2>&1 || fail "$*"
+    [ "$(wc -c < "$dir/out.tga")" -eq $((18 + 81 * 4)) ] || fail "$* writes an alpha channel"
+    [ "$(pixel "$dir/out.tga" 40 4 | cut -d " " -f 1-3)" = "$color" ] || fail "$* changes the color"
+    pixel "$dir/out.tga" 40 4 | cut -d " " -f 4
+}
+"$tool" "$dir/valley.pgm" -o "$dir/out.tga" --scale 8 > "$dir/log" 2>&1 || fail "valley"
+color=$(pixel "$dir/out.tga" 40 3)
+normal=$(alpha_of --ao)
+[ "$normal" -lt 255 ] || fail "a valley has ambient occlusion"
+[ "$(alpha_of --ao-strength 1)" = "$normal" ] || fail "--ao-strength 1 is the default"
+[ "$(alpha_of --ao-strength 0)" = 255 ] || fail "--ao-strength 0 is no ambient occlusion"
+[ "$(alpha_of --ao-strength 2)" -lt "$normal" ] || fail "--ao-strength 2 is darker"
+[ "$(alpha_of --ao-radius 2)" -gt "$normal" ] || fail "--ao-radius 2 is lighter"
+[ "$(alpha_of --ao-directions 16 --ao-samples 16)" = "$normal" ] || fail "the default --ao-directions and --ao-samples"
+[ "$(alpha_of --ao-directions 3)" != "$normal" ] || fail "--ao-directions changes the ambient occlusion"
+
+# --ao-map darkens the colors. "@" is 64 and a flat surface is 147, so 147.2 * 64 / 255 is 37. 81 pixels of "@zz" only have it in red.
+awk 'BEGIN { print "P5 9 9 255"; for (i = 0; i < 81; ++i) printf "@" }' > "$dir/ao.pgm"
+awk 'BEGIN { print "P6 9 9 255"; for (i = 0; i < 81; ++i) printf "@zz" }' > "$dir/packed.ppm"
+for map in ao.pgm packed.ppm; do
+    "$tool" "$dir/flat.pgm" -o "$dir/out.tga" --ao-map "$dir/$map" > "$dir/log" 2>&1 || fail "--ao-map $map"
+    [ "$(wc -c < "$dir/out.tga")" -eq $((18 + 81 * 3)) ] || fail "--ao-map $map writes no alpha channel"
+    expect_pixel "$dir/out.tga" 40 3 "37 37 37" "--ao-map $map"
+done
+"$tool" "$dir/flat.pgm" -o "$dir/out.tga" --ao-strength 0.5 --ao-map "$dir/ao.pgm" > "$dir/log" 2>&1 || fail "--ao-map with a strength"
+expect_pixel "$dir/out.tga" 40 3 "74 74 74" "--ao-map with a strength"
+"$tool" "$dir/flat.pgm" -o "$dir/out.tga" --ao-map "$dir/ao.pgm" --ao > "$dir/log" 2>&1 || fail "--ao-map with --ao"
+expect_pixel "$dir/out.tga" 40 4 "37 37 37 64" "--ao-map with --ao"
+"$tool" "$dir/valley.pgm" -o "$dir/out.tga" --scale 8 --ao-colors --ao-directions 16 > "$dir/log" 2>&1 || fail "--ao-colors"
+[ "$(wc -c < "$dir/out.tga")" -eq $((18 + 81 * 3)) ] || fail "--ao-colors writes no alpha channel"
+[ "$(pixel "$dir/out.tga" 40 3 | cut -d " " -f 1)" -lt "$(echo "$color" | cut -d " " -f 1)" ] || fail "--ao-colors darkens the colors"
+
 # A PNG can be read back, and several files at once each get their own output
 "$tool" "$dir/ramp.pgm" -o "$dir/out.PNG" --ao --wrap --flip-y > "$dir/log" 2>&1 || fail "write a PNG"
 "$tool" "$dir/out.PNG" "$dir/ramp.pgm" --heights luminance --blur 1.5 > "$dir/log" 2>&1 || fail "read the PNG"
@@ -89,9 +125,19 @@ expect_error "a missing value" "$dir/ramp.pgm" --scale
 expect_error "a value that is not a number" "$dir/ramp.pgm" --scale 2x
 expect_error "NaN" "$dir/ramp.pgm" --scale nan
 expect_error "0 samples" "$dir/ramp.pgm" --samples 0
+expect_error "a negative strength" "$dir/ramp.pgm" --ao-strength -1
+expect_error "a radius of 0" "$dir/ramp.pgm" --ao-radius 0
+expect_error "0 ambient occlusion directions" "$dir/ramp.pgm" --ao-directions 0
+expect_error "0 ambient occlusion samples" "$dir/ramp.pgm" --ao-samples 0
 expect_error "shadow above 1" "$dir/ramp.pgm" --shadow 1.5
 expect_error "an unknown output type" "$dir/ramp.pgm" -o "$dir/out.jpg"
 expect_error "one output for two files" "$dir/ramp.pgm" "$dir/flat.pgm" -o "$dir/out.tga"
+expect_error "a missing ambient occlusion map" "$dir/ramp.pgm" --ao-map "$dir/missing.png"
+awk 'BEGIN { print "P5 3 27 255"; for (i = 0; i < 81; ++i) printf "@" }' > "$dir/shape.pgm"
+expect_error "an ambient occlusion map of another size" "$dir/ramp.pgm" --ao-map "$dir/shape.pgm"
+expect_error "one ambient occlusion map for two files" "$dir/ramp.pgm" "$dir/flat.pgm" --ao-map "$dir/ao.pgm"
+expect_error "a radius for an ambient occlusion map" "$dir/ramp.pgm" --ao-map "$dir/ao.pgm" --ao-radius 4
+expect_error "output over the ambient occlusion map" "$dir/ramp.pgm" --ao-map "$dir/out.tga" -o "$dir/./out.tga"
 # The output never replaces the height map, however its path is written
 cp "$dir/out.tga" "$dir/original"
 expect_error "output over the input" "$dir/out.tga" -o "$dir/out.tga"
