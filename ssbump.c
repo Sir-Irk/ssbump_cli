@@ -67,11 +67,18 @@ static const char *helpText =
     "  --samples <count>     Heights to check along each direction. Default 16\n"
     "  --distance <pixels>   How far away something can cast a shadow. Default 128\n"
     "\n"
-    "These turn on --ao and only change the ambient occlusion:\n"
+    "For games that ignore alpha, such as those on the Source engine:\n"
+    "  --ao-colors           Darken red, green and blue by the ambient occlusion. Add --ao to write it to alpha too\n"
+    "  --ao-map <file>       Like --ao-colors, but with an ambient occlusion map that you already have. Reads its red channel.\n"
+    "                        Has to be the same size as the height map\n"
+    "  The shadows already block some of the same light. If low areas get too dark, lower --shadow or --ao-strength\n"
+    "\n"
+    "These only change the ambient occlusion, and turn on --ao unless --ao-colors or --ao-map is used:\n"
     "  --ao-strength <number>    0 is none, and above 1 is darker. Open areas stay white. Default 1\n"
     "  --ao-radius <pixels>      Fades out with distance until it is gone this far away. Default is --distance, with no fade\n"
     "  --ao-directions <count>   Directions to search around each pixel. Default is --directions\n"
     "  --ao-samples <count>      Heights to check along each direction. Default is --samples\n"
+    "  Only --ao-strength works with --ao-map\n"
     "\n"
     "  -h, --help            Show this text\n"
     "  --version             Show the version\n";
@@ -182,9 +189,9 @@ pick_height(const float *rgba, sisb_height_source source)
     }
 }
 
-// Returns heights that you free with free(), or NULL after printing why
+// Returns heights from 0 to 1 that you free with free(), or NULL after printing why. Also loads ambient occlusion maps.
 static float *
-load_heights(const char *path, sisb_height_source source, int32_t *width, int32_t *height)
+load_channel(const char *path, sisb_height_source source, int32_t *width, int32_t *height)
 {
     int w = 0, h = 0, channels = 0;
     float *hdr = NULL;
@@ -266,16 +273,21 @@ save_image(const char *path, uint32_t *pixels, int32_t w, int32_t h, int keepAlp
     return ok;
 }
 
+// "occlusionPath" is an ambient occlusion map to bake in, or NULL
 static int
-bake_file(const char *input, const char *output, const sisb_options *options)
+bake_file(const char *input, const char *output, const char *occlusionPath, const sisb_options *options)
 {
     if (is_same_file(input, output)) {
         fprintf(stderr, "%s: the output would replace the height map\n", input);
         return 0;
     }
+    if (occlusionPath && is_same_file(occlusionPath, output)) {
+        fprintf(stderr, "%s: the output would replace the ambient occlusion map\n", occlusionPath);
+        return 0;
+    }
 
     int32_t w = 0, h = 0;
-    float *heights = load_heights(input, options->heightSource, &w, &h);
+    float *heights = load_channel(input, options->heightSource, &w, &h);
     if (!heights) {
         return 0;
     }
@@ -288,8 +300,32 @@ bake_file(const char *input, const char *output, const sisb_options *options)
         fprintf(stderr, "%s: warning: every height is the same, so the result is flat. Try another --heights\n", input);
     }
 
+    sisb_options withMap = *options;
+    float *occlusion = NULL;
+    if (occlusionPath) {
+        int32_t mapW = 0, mapH = 0;
+        // Red is right for grey images, and for textures that pack ambient occlusion with other maps
+        occlusion = load_channel(occlusionPath, sisb_height_red, &mapW, &mapH);
+        if (occlusion && (mapW != w || mapH != h)) {
+            fprintf(stderr,
+                    "%s: is %dx%d, but the height map is %dx%d. Resize one of them first\n",
+                    occlusionPath,
+                    (int)mapW,
+                    (int)mapH,
+                    (int)w,
+                    (int)h);
+            free(occlusion);
+            occlusion = NULL;
+        }
+        if (!occlusion) {
+            free(heights);
+            return 0;
+        }
+        withMap.occlusionMap = occlusion;
+    }
+
     int ok = 0;
-    uint32_t *ssbump = sisb_ssbump_from_heights(heights, w, h, options);
+    uint32_t *ssbump = sisb_ssbump_from_heights(heights, w, h, &withMap);
     if (!ssbump) {
         fprintf(stderr, "%s: out of memory\n", input);
     } else if (save_image(output, ssbump, w, h, options->occlusionInAlpha)) {
@@ -297,13 +333,14 @@ bake_file(const char *input, const char *output, const sisb_options *options)
         ok = 1;
     }
     free(ssbump);
+    free(occlusion);
     free(heights);
     return ok;
 }
 
 // Bakes "wall.png" to "wall-ssbump.tga", like Valve's height2ssbump
 static int
-bake_to_default_name(const char *input, const sisb_options *options)
+bake_to_default_name(const char *input, const char *occlusionPath, const sisb_options *options)
 {
     static const char suffix[] = "-ssbump.tga";
     size_t length = (size_t)(find_extension(input) - input);
@@ -314,7 +351,7 @@ bake_to_default_name(const char *input, const sisb_options *options)
     }
     memcpy(output, input, length);
     memcpy(output + length, suffix, sizeof(suffix));
-    int ok = bake_file(input, output, options);
+    int ok = bake_file(input, output, occlusionPath, options);
     free(output);
     return ok;
 }
@@ -324,7 +361,10 @@ main(int argc, char **argv)
 {
     sisb_options options = sisb_default_options();
     const char *output = NULL;
-    int inputCount = 0; // Inputs are moved to the front of argv
+    const char *occlusionPath = NULL;
+    const char *occlusionSetting = NULL; // The last option that changes the ambient occlusion
+    const char *occlusionSearch = NULL;  // The last one that does nothing with an ambient occlusion map
+    int inputCount = 0;                  // Inputs are moved to the front of argv
 
     for (int i = 1; i < argc; ++i) {
         const char *name = argv[i];
@@ -345,6 +385,9 @@ main(int argc, char **argv)
             continue;
         } else if (!strcmp(name, "--ao")) {
             options.occlusionInAlpha = 1;
+            continue;
+        } else if (!strcmp(name, "--ao-colors")) {
+            options.occlusionInColors = 1;
             continue;
         } else if (!strcmp(name, "--flip-y")) {
             options.flipY = 1;
@@ -378,18 +421,22 @@ main(int argc, char **argv)
             ok = value && parse_count(value, &options.samples);
         } else if (!strcmp(name, "--distance")) {
             ok = value && parse_count(value, &options.maxDistance);
+        } else if (!strcmp(name, "--ao-map")) {
+            occlusionPath = value;
+            options.occlusionInColors = 1;
+            ok = value != NULL;
         } else if (!strcmp(name, "--ao-strength")) {
             ok = value && parse_float(value, 0.0f, 1e6f, &options.occlusionStrength);
-            options.occlusionInAlpha = 1;
+            occlusionSetting = name;
         } else if (!strcmp(name, "--ao-radius")) {
             ok = value && parse_count(value, &options.occlusionRadius);
-            options.occlusionInAlpha = 1;
+            occlusionSetting = occlusionSearch = name;
         } else if (!strcmp(name, "--ao-directions")) {
             ok = value && parse_count(value, &options.occlusionDirections);
-            options.occlusionInAlpha = 1;
+            occlusionSetting = occlusionSearch = name;
         } else if (!strcmp(name, "--ao-samples")) {
             ok = value && parse_count(value, &options.occlusionSamples);
-            options.occlusionInAlpha = 1;
+            occlusionSetting = occlusionSearch = name;
         } else {
             fprintf(stderr, "Unknown option %s. Try ssbump --help\n", name);
             return 1;
@@ -409,14 +456,21 @@ main(int argc, char **argv)
         fputs(helpText, stderr);
         return 1;
     }
-    if (output && inputCount > 1) {
-        fprintf(stderr, "--output only works with a single height map\n");
+    if (inputCount > 1 && (output || occlusionPath)) {
+        fprintf(stderr, "%s only works with a single height map\n", output ? "--output" : "--ao-map");
         return 1;
+    }
+    if (occlusionPath && occlusionSearch) {
+        fprintf(stderr, "%s does nothing with --ao-map, which is used as it is. Only --ao-strength can change it\n", occlusionSearch);
+        return 1;
+    }
+    if (occlusionSetting && !options.occlusionInColors) {
+        options.occlusionInAlpha = 1;
     }
 
     int failed = 0;
     for (int i = 0; i < inputCount; ++i) {
-        failed |= output ? !bake_file(argv[i], output, &options) : !bake_to_default_name(argv[i], &options);
+        failed |= output ? !bake_file(argv[i], output, occlusionPath, &options) : !bake_to_default_name(argv[i], occlusionPath, &options);
     }
     return failed;
 }

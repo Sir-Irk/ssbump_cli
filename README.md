@@ -35,6 +35,8 @@ On other systems, [build it](#building) from the source.
 | `--directions <count>` | Directions to search for shadows around each pixel. Default 16 |
 | `--samples <count>` | Heights to check along each direction. Default 16 |
 | `--distance <pixels>` | How far away something can cast a shadow. Default 128 |
+| `--ao-colors` | Darkens red, green and blue by the ambient occlusion, for games that ignore alpha. Add `--ao` to write it to alpha too |
+| `--ao-map <file>` | Like `--ao-colors`, but with an ambient occlusion map that you already have. See below |
 | `--ao-strength <number>` | Strength of the ambient occlusion. 0 is none, and above 1 is darker. Open areas stay white. Default 1 |
 | `--ao-radius <pixels>` | Ambient occlusion fades out with distance and is gone this far away. Default is `--distance`, with no fade |
 | `--ao-directions <count>` | Directions to search for ambient occlusion around each pixel. Default is `--directions` |
@@ -42,7 +44,20 @@ On other systems, [build it](#building) from the source.
 
 The defaults suit most textures. Tall vertical walls need more, for example `--samples 32 --distance 256`.
 
-The `--ao-` options turn on `--ao` and never change red, green and blue. The last three make baking slower, because ambient occlusion then gets a search of its own.
+`--ao-strength`, `--ao-radius`, `--ao-directions` and `--ao-samples` turn on `--ao`, unless you use `--ao-colors` or `--ao-map`. The last three make baking slower, because ambient occlusion then gets a search of its own.
+
+### Ambient occlusion for the Source engine
+
+The shaders of the Source engine ignore the alpha channel of an SSBUMP, so ambient occlusion has to be baked into red, green and blue. `--ao-map` does that with a map that you already have, and `--ao-colors` works it out from the height map:
+
+```
+ssbump wall.png --ao-map wall_ao.png
+ssbump wall.png --ao-colors
+```
+
+The map has to be the same size as the height map. Its red channel is used, which works for grey images and for textures that pack ambient occlusion into red with other maps in green and blue. `--ao-strength` makes it weaker or stronger. The other `--ao-` settings only work without a map.
+
+An SSBUMP already has shadows in its colors, and they block some of the same light as ambient occlusion. Baking both darkens low areas twice. If that is too dark, lower `--shadow` or `--ao-strength`. With `--shadow 0` nothing counts twice.
 
 ### Coming from height2ssbump
 
