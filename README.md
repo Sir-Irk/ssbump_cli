@@ -12,6 +12,12 @@ It reads PNG, TGA, JPG, BMP, PSD, HDR and more. 16 bit PNGs keep their full prec
 
 The baking is done by [si_ssbump](https://github.com/Sir-Irk/si_ssbump), a single header library for C and C++. Its README explains what the channels mean and how to light with an SSBUMP.
 
+### Download
+
+`ssbump.exe` for 64 bit Windows is on the [releases page](https://github.com/Sir-Irk/ssbump_cli/releases). It does not need to be installed. You can also drop height maps onto it to bake them with the default options.
+
+On other systems, [build it](#building) from the source.
+
 ### Options
 
 | Option | What it does |

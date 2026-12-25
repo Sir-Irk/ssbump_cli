@@ -1,0 +1,48 @@
+name: Release
+
+# Builds ssbump.exe for each version tag, such as v1.0, and adds it to the release of that tag.
+# Creates the release if it does not exist yet, so you can either push a tag or make the release on GitHub.
+# When run by hand, it only builds.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    name: Windows x64
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag matches the version in ssbump.c
+        if: github.ref_type == 'tag'
+        shell: bash
+        run: |
+          if ! grep -qF "#define SSBUMP_VERSION \"${GITHUB_REF_NAME#v}\"" ssbump.c; then
+            echo "::error::SSBUMP_VERSION in ssbump.c does not match the tag $GITHUB_REF_NAME"
+            exit 1
+          fi
+      # /MT puts the C runtime in the exe, so that it runs without installing anything
+      - name: Build
+        shell: cmd
+        run: |
+          set "PATH=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer;%PATH%"
+          for /f "usebackq delims=" %%i in (`vswhere -latest -products * -property installationPath`) do set "vs=%%i"
+          call "%vs%\VC\Auxiliary\Build\vcvarsall.bat" x64
+          cl /nologo /O2 /W3 /MT ssbump.c /Fe:ssbump.exe || exit /b 1
+          dumpbin /nologo /dependents ssbump.exe
+      - name: Test
+        shell: bash
+        run: sh tests/test.sh ./ssbump.exe
+      - name: Add ssbump.exe to the release
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --title "ssbump ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" ssbump.exe --clobber
