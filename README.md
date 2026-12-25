@@ -6,7 +6,7 @@ A small command line tool that bakes self-shadowing bump maps (SSBUMP) from heig
 ssbump wall.png --scale 2 --wrap --ao
 ```
 
-This writes `wall-ssbump.tga`. Use `-o` to pick the name, as `.tga` or `.png`. You can pass several height maps at once.
+This writes `wall-ssbump.tga`. Use `-o` to pick the name, as `.tga` or `.png`. You can pass several height maps at once, for example `ssbump *.png`.
 
 It reads PNG, TGA, JPG, BMP, PSD, HDR and more. 16 bit PNGs keep their full precision, which avoids steps on smooth slopes.
 
