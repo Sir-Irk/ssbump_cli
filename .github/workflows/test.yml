@@ -1,0 +1,50 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Standard runners are free for public repositories. Larger ones are not.
+jobs:
+  msvc:
+    name: MSVC ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, os: windows-latest }
+          - { arch: x86, os: windows-latest }
+          - { arch: arm64, os: windows-11-arm }
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
+        shell: cmd
+        run: |
+          set "PATH=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer;%PATH%"
+          for /f "usebackq delims=" %%i in (`vswhere -latest -products * -property installationPath`) do set "vs=%%i"
+          call "%vs%\VC\Auxiliary\Build\vcvarsall.bat" ${{ matrix.arch }}
+          cl /nologo /O2 /W3 ssbump.c /Fe:ssbump.exe || exit /b 1
+      - name: Test
+        shell: bash
+        run: sh tests/test.sh ./ssbump.exe
+
+  linux:
+    name: GCC and Clang
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and test, also with the sanitizers
+        run: |
+          for cc in "gcc -O2" "clang -O2" "gcc -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all"; do
+            echo "--- $cc"
+            $cc -std=c99 -Wall -Wextra ssbump.c -o ssbump -lm
+            sh tests/test.sh ./ssbump
+          done

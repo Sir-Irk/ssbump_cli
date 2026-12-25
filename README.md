@@ -1,0 +1,63 @@
+# ssbump
+
+A small command line tool that bakes self-shadowing bump maps (SSBUMP) from height map images, for the Source engine and others.
+
+```
+ssbump wall.png --scale 2 --wrap --ao
+```
+
+This writes `wall-ssbump.tga`. Use `-o` to pick the name, as `.tga` or `.png`. You can pass several height maps at once.
+
+It reads PNG, TGA, JPG, BMP, PSD, HDR and more. 16 bit PNGs keep their full precision, which avoids steps on smooth slopes.
+
+The baking is done by [si_ssbump](https://github.com/Sir-Irk/si_ssbump), a single header library for C and C++. Its README explains what the channels mean and how to light with an SSBUMP.
+
+### Options
+
+| Option | What it does |
+| --- | --- |
+| `-o`, `--output <file>` | Where to write the SSBUMP. Only for a single height map |
+| `--scale <number>` | Depth. At 1, white is 8 pixels above black. Negative sinks bright areas. Default 1 |
+| `--heights <source>` | Where the image keeps its heights: `luminance`, `red` or `alpha`. Default `luminance` |
+| `--wrap` | For textures that tile. Continues past the border from the opposite side |
+| `--blur <pixels>` | Blurs the heights first. Below 1 is off. Default 0 |
+| `--ao` | Writes ambient occlusion to the alpha channel. Without it there is no alpha channel |
+| `--flip-y` | Swaps green and blue, for textures with y pointing up |
+| `--shadow <0 to 1>` | Strength of the shadows. 0 gives the same light as a normal map. Default 1 |
+| `--brightness <number>` | Multiplies red, green and blue. At 1, a flat surface is 147. Default 1 |
+| `--valve <bumpscale>` | Bakes like Valve's `height2ssbump`. See below |
+| `--directions <count>` | Directions to search for shadows around each pixel. Default 16 |
+| `--samples <count>` | Heights to check along each direction. Default 16 |
+| `--distance <pixels>` | How far away something can cast a shadow. Default 128 |
+
+The defaults suit most textures. Tall vertical walls need more, for example `--samples 32 --distance 256`.
+
+### Coming from height2ssbump
+
+```
+ssbump wall.tga --valve 8
+```
+
+`--valve` takes the bumpscale that you would give to Valve's `height2ssbump`. It uses that tool's darker and wider shadows, wraps around the borders, and reads heights from the alpha channel. Options after it can change that, for example `--valve 8 --heights luminance`.
+
+The result is close but not identical. Valve's output is shifted by half a pixel, has some noise and keeps the heights in alpha.
+
+### Building
+
+Any C compiler works, and there is nothing else to install:
+
+```
+cc -O2 ssbump.c -o ssbump -lm
+```
+
+With MSVC, from a developer command prompt:
+
+```
+cl /O2 ssbump.c
+```
+
+`sh tests/test.sh ./ssbump` runs the tests.
+
+### License
+
+MIT. See [LICENSE](LICENSE). Images are read and written with [stb_image and stb_image_write](https://github.com/nothings/stb) by Sean Barrett and others, which are MIT or public domain.
