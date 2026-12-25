@@ -35,8 +35,14 @@ On other systems, [build it](#building) from the source.
 | `--directions <count>` | Directions to search for shadows around each pixel. Default 16 |
 | `--samples <count>` | Heights to check along each direction. Default 16 |
 | `--distance <pixels>` | How far away something can cast a shadow. Default 128 |
+| `--ao-strength <number>` | Strength of the ambient occlusion. 0 is none, and above 1 is darker. Open areas stay white. Default 1 |
+| `--ao-radius <pixels>` | Ambient occlusion fades out with distance and is gone this far away. Default is `--distance`, with no fade |
+| `--ao-directions <count>` | Directions to search for ambient occlusion around each pixel. Default is `--directions` |
+| `--ao-samples <count>` | Heights to check along each of those directions. Default is `--samples` |
 
 The defaults suit most textures. Tall vertical walls need more, for example `--samples 32 --distance 256`.
+
+The `--ao-` options turn on `--ao` and never change red, green and blue. The last three make baking slower, because ambient occlusion then gets a search of its own.
 
 ### Coming from height2ssbump
 

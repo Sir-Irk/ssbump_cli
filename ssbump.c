@@ -30,7 +30,7 @@
 #include <sys/stat.h>
 #endif
 
-#define SSBUMP_VERSION "1.0"
+#define SSBUMP_VERSION "1.1"
 
 #ifdef _MSC_VER
 #include <vcruntime_startup.h>
@@ -66,6 +66,12 @@ static const char *helpText =
     "  --directions <count>  Directions to search for shadows around each pixel. Default 16\n"
     "  --samples <count>     Heights to check along each direction. Default 16\n"
     "  --distance <pixels>   How far away something can cast a shadow. Default 128\n"
+    "\n"
+    "These turn on --ao and only change the ambient occlusion:\n"
+    "  --ao-strength <number>    0 is none, and above 1 is darker. Open areas stay white. Default 1\n"
+    "  --ao-radius <pixels>      Fades out with distance until it is gone this far away. Default is --distance, with no fade\n"
+    "  --ao-directions <count>   Directions to search around each pixel. Default is --directions\n"
+    "  --ao-samples <count>      Heights to check along each direction. Default is --samples\n"
     "\n"
     "  -h, --help            Show this text\n"
     "  --version             Show the version\n";
@@ -372,6 +378,18 @@ main(int argc, char **argv)
             ok = value && parse_count(value, &options.samples);
         } else if (!strcmp(name, "--distance")) {
             ok = value && parse_count(value, &options.maxDistance);
+        } else if (!strcmp(name, "--ao-strength")) {
+            ok = value && parse_float(value, 0.0f, 1e6f, &options.occlusionStrength);
+            options.occlusionInAlpha = 1;
+        } else if (!strcmp(name, "--ao-radius")) {
+            ok = value && parse_count(value, &options.occlusionRadius);
+            options.occlusionInAlpha = 1;
+        } else if (!strcmp(name, "--ao-directions")) {
+            ok = value && parse_count(value, &options.occlusionDirections);
+            options.occlusionInAlpha = 1;
+        } else if (!strcmp(name, "--ao-samples")) {
+            ok = value && parse_count(value, &options.occlusionSamples);
+            options.occlusionInAlpha = 1;
         } else {
             fprintf(stderr, "Unknown option %s. Try ssbump --help\n", name);
             return 1;
