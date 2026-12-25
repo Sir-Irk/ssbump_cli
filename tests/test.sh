@@ -92,7 +92,17 @@ expect_error "0 samples" "$dir/ramp.pgm" --samples 0
 expect_error "shadow above 1" "$dir/ramp.pgm" --shadow 1.5
 expect_error "an unknown output type" "$dir/ramp.pgm" -o "$dir/out.jpg"
 expect_error "one output for two files" "$dir/ramp.pgm" "$dir/flat.pgm" -o "$dir/out.tga"
+# The output never replaces the height map, however its path is written
+cp "$dir/out.tga" "$dir/original"
 expect_error "output over the input" "$dir/out.tga" -o "$dir/out.tga"
+expect_error "output over the input by another path" "$dir/out.tga" -o "$dir/./out.tga"
+if [ -e "$dir/OUT.TGA" ]; then
+    expect_error "output over the input in upper case" "$dir/out.tga" -o "$dir/OUT.TGA"
+fi
+if ln "$dir/out.tga" "$dir/link.tga" 2> /dev/null; then
+    expect_error "output over a link to the input" "$dir/out.tga" -o "$dir/link.tga"
+fi
+cmp -s "$dir/out.tga" "$dir/original" || fail "the height map changed"
 expect_error "a folder that does not exist" "$dir/ramp.pgm" -o "$dir/missing/out.tga"
 
 [ "$failures" -eq 0 ] && echo "passed" || echo "FAILED"

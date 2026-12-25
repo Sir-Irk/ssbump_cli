@@ -34,6 +34,14 @@ jobs:
       - name: Test
         shell: bash
         run: sh tests/test.sh ./ssbump.exe
+      - name: Test wildcards
+        shell: cmd
+        run: |
+          echo P5 1 1 255 A> wild1.pgm
+          echo P5 1 1 255 A> wild2.pgm
+          .\ssbump.exe wild*.pgm || exit /b 1
+          if not exist wild1-ssbump.tga exit /b 1
+          if not exist wild2-ssbump.tga exit /b 1
 
   linux:
     name: GCC and Clang

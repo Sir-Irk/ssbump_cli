@@ -23,7 +23,24 @@
 
 #include <stdio.h>
 
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#else
+#include <sys/stat.h>
+#endif
+
 #define SSBUMP_VERSION "1.0"
+
+#ifdef _MSC_VER
+#include <vcruntime_startup.h>
+// Windows shells do not expand wildcards such as *.png. This makes the C runtime do it, like linking setargv.obj.
+_crt_argv_mode __CRTDECL
+_get_startup_argv_mode(void)
+{
+    return _crt_argv_expanded_arguments;
+}
+#endif
 
 static const char *helpText =
     "Bakes self-shadowing bump maps (SSBUMP) from height maps.\n"
@@ -120,6 +137,33 @@ has_extension(const char *path, const char *lowercase)
         }
     }
     return *extension == *lowercase;
+}
+
+// Compares the files themselves, because one file can have many paths
+static int
+is_same_file(const char *a, const char *b)
+{
+#ifdef _WIN32
+    const char *paths[2] = {a, b};
+    BY_HANDLE_FILE_INFORMATION info[2];
+    for (int32_t i = 0; i < 2; ++i) {
+        DWORD share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
+        HANDLE file = CreateFileA(paths[i], 0, share, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (file == INVALID_HANDLE_VALUE) {
+            return 0;
+        }
+        BOOL ok = GetFileInformationByHandle(file, &info[i]);
+        CloseHandle(file);
+        if (!ok) {
+            return 0;
+        }
+    }
+    return info[0].dwVolumeSerialNumber == info[1].dwVolumeSerialNumber && info[0].nFileIndexHigh == info[1].nFileIndexHigh &&
+           info[0].nFileIndexLow == info[1].nFileIndexLow;
+#else
+    struct stat infoA, infoB;
+    return !stat(a, &infoA) && !stat(b, &infoB) && infoA.st_dev == infoB.st_dev && infoA.st_ino == infoB.st_ino;
+#endif
 }
 
 static float
@@ -219,6 +263,11 @@ save_image(const char *path, uint32_t *pixels, int32_t w, int32_t h, int keepAlp
 static int
 bake_file(const char *input, const char *output, const sisb_options *options)
 {
+    if (is_same_file(input, output)) {
+        fprintf(stderr, "%s: the output would replace the height map\n", input);
+        return 0;
+    }
+
     int32_t w = 0, h = 0;
     float *heights = load_heights(input, options->heightSource, &w, &h);
     if (!heights) {
@@ -344,10 +393,6 @@ main(int argc, char **argv)
     }
     if (output && inputCount > 1) {
         fprintf(stderr, "--output only works with a single height map\n");
-        return 1;
-    }
-    if (output && !strcmp(output, argv[0])) {
-        fprintf(stderr, "--output would replace the height map\n");
         return 1;
     }
 
