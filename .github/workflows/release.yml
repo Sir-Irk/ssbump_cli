@@ -2,7 +2,7 @@ name: Release
 
 # Builds ssbump.exe for each version tag, such as v1.0, and adds it to the release of that tag.
 # Creates the release if it does not exist yet, so you can either push a tag or make the release on GitHub.
-# When run by hand, it only builds.
+# When run by hand, it only builds. The exe is then at the bottom of the page of that run, to try before a release.
 on:
   push:
     tags: ["v*"]
@@ -38,6 +38,12 @@ jobs:
       - name: Test
         shell: bash
         run: sh tests/test.sh ./ssbump.exe
+      - name: Keep ssbump.exe for testing
+        if: github.ref_type != 'tag'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ssbump-windows-x64
+          path: ssbump.exe
       - name: Add ssbump.exe to the release
         if: github.ref_type == 'tag'
         shell: bash

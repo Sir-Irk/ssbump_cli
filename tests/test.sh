@@ -2,6 +2,7 @@
 # Tests the command line tool. Returns 0 if everything passes.
 #
 #     sh tests/test.sh ./ssbump
+#     sh tests/test.sh ./ssbump gpu     also compares --gpu with the CPU, which needs OpenGL 4.3
 #
 # Makes small PGM and PPM height maps and compares the pixels with the same hand-worked values as the tests of si_ssbump.
 tool=$1
@@ -150,6 +151,43 @@ if ln "$dir/out.tga" "$dir/link.tga" 2> /dev/null; then
 fi
 cmp -s "$dir/out.tga" "$dir/original" || fail "the height map changed"
 expect_error "a folder that does not exist" "$dir/ramp.pgm" -o "$dir/missing/out.tga"
+
+# Without OpenGL 4.3, --gpu says why and writes nothing. It never uses the CPU instead.
+if ! "$tool" "$dir/ramp.pgm" -o "$dir/gpu.tga" --gpu > "$dir/log" 2>&1; then
+    grep -q -e "--gpu" "$dir/log" || fail "--gpu should say why it does not work"
+    [ ! -e "$dir/gpu.tga" ] || fail "--gpu wrote a file after it failed"
+fi
+
+# Bakes with the CPU and with --gpu. No byte should differ by more than 2. cmp prints the bytes that differ in octal.
+compare_gpu()
+{
+    "$tool" "$@" -o "$dir/cpu.tga" > "$dir/log" 2>&1 || fail "$* on the CPU"
+    if ! "$tool" --gpu "$@" -o "$dir/gpu.tga" > "$dir/log" 2>&1; then
+        fail "--gpu $*: $(cat "$dir/log")"
+        return
+    fi
+    [ "$(wc -c < "$dir/cpu.tga")" -eq "$(wc -c < "$dir/gpu.tga")" ] || fail "--gpu $* writes another size"
+    worst=$(cmp -l "$dir/cpu.tga" "$dir/gpu.tga" | awk '
+        function decimal(octal) { return int(octal / 100) * 64 + int(octal / 10) % 10 * 8 + octal % 10 }
+        { d = decimal($2) - decimal($3); d = d < 0 ? -d : d; if (d > worst) worst = d }
+        END { print worst + 0 }')
+    [ "$worst" -le 2 ] || fail "--gpu $* differs by $worst"
+}
+if [ "$2" = gpu ]; then
+    awk 'BEGIN { srand(1); print "P5 97 64 255"; for (i = 0; i < 97 * 64; ++i) printf "%c", 65 + int(rand() * 26) }' > "$dir/noise.pgm"
+    awk 'BEGIN { srand(2); print "P5 97 64 255"; for (i = 0; i < 97 * 64; ++i) printf "%c", 65 + int(rand() * 58) }' > "$dir/noise-ao.pgm"
+    noise=$dir/noise.pgm
+    compare_gpu "$noise"
+    compare_gpu "$noise" --scale -4 --wrap --ao --blur 2 --flip-y
+    compare_gpu "$noise" --valve 32 --heights luminance --ao
+    compare_gpu "$noise" --shadow 0.4 --brightness 0.6 --directions 9 --samples 24 --distance 200
+    compare_gpu "$noise" --ao-colors --ao-radius 12 --ao-directions 20 --ao-samples 10 --ao-strength 1.5
+    compare_gpu "$noise" --ao --ao-map "$dir/noise-ao.pgm"
+    # Files of different sizes one after another
+    "$tool" --gpu "$noise" "$dir/valley.pgm" "$noise" > "$dir/log" 2>&1 || fail "--gpu with several files"
+    [ -s "$dir/noise-ssbump.tga" ] && [ -s "$dir/valley-ssbump.tga" ] || fail "--gpu writes every file"
+    expect_error "--gpu with one bad file of two" --gpu "$dir/missing.png" "$noise"
+fi
 
 [ "$failures" -eq 0 ] && echo "passed" || echo "FAILED"
 [ "$failures" -eq 0 ]
