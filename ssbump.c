@@ -4,14 +4,31 @@
 // macOS:   cc -O2 ssbump.c -o ssbump
 // Windows: cl /O2 ssbump.c
 //
-// The baking is all in si_ssbump.h (https://github.com/Sir-Irk/si_ssbump). Images are read and written with stb_image.h and stb_image_write.h (https://github.com/nothings/stb).
+// On Linux with a glibc older than 2.34, add -ldl. Add -DSSBUMP_USE_GPU=0 to leave out --gpu.
+//
+// The baking is all in si_ssbump.h, and si_ssbump_gpu.h for --gpu (https://github.com/Sir-Irk/si_ssbump). Images are read and written with stb_image.h and stb_image_write.h (https://github.com/nothings/stb).
 
 #ifdef _MSC_VER
 #define _CRT_SECURE_NO_WARNINGS
 #endif
 
+// macOS stopped at OpenGL 4.1, which cannot run the GPU version
+#ifndef SSBUMP_USE_GPU
+#ifdef __APPLE__
+#define SSBUMP_USE_GPU 0
+#else
+#define SSBUMP_USE_GPU 1
+#endif
+#endif
+
 #define SI_SSBUMP_IMPLEMENTATION
 #include "libs/si_ssbump.h"
+#if SSBUMP_USE_GPU
+#define SI_SSBUMP_GPU_IMPLEMENTATION
+#include "libs/si_ssbump_gpu.h"
+#else
+typedef struct sisb_gpu sisb_gpu; // Always NULL
+#endif
 
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_FAILURE_USERMSG
@@ -28,9 +45,12 @@
 #include <windows.h>
 #else
 #include <sys/stat.h>
+#if SSBUMP_USE_GPU
+#include <dlfcn.h>
+#endif
 #endif
 
-#define SSBUMP_VERSION "1.1"
+#define SSBUMP_VERSION "1.2"
 
 #ifdef _MSC_VER
 #include <vcruntime_startup.h>
@@ -50,6 +70,7 @@ static const char *helpText =
     "Reads PNG, TGA, JPG, BMP, PSD, HDR and more, with 8 or 16 bits. \"wall.png\" is baked to \"wall-ssbump.tga\".\n"
     "\n"
     "  -o, --output <file>   Where to write the SSBUMP, as .tga or .png. Only for a single height map\n"
+    "  --gpu                 Bake on the graphics card, which is much quicker for large maps. Needs OpenGL 4.3\n"
     "\n"
     "  --scale <number>      Depth. At 1, white is 8 pixels above black. Negative sinks bright areas. Default 1\n"
     "  --heights <source>    Where the image keeps its heights: luminance, red or alpha. Default luminance\n"
@@ -231,6 +252,180 @@ load_channel(const char *path, sisb_height_source source, int32_t *width, int32_
     return heights;
 }
 
+#if SSBUMP_USE_GPU
+// Everything that OpenGL needs is loaded here instead of linked, so that the tool builds and runs without it.
+// make_context makes an OpenGL context without a visible window, and returns why it failed or NULL.
+// Nothing is closed again, because the context is needed until the program ends.
+#ifdef _WIN32
+#define GL_CALL WINAPI
+typedef PROC(WINAPI *wgl_get_proc_address)(LPCSTR);
+static HMODULE openglLibrary;
+static wgl_get_proc_address wglGetProcAddressPtr;
+
+static void *
+load_gl(const char *name)
+{
+    // The library has the functions of OpenGL 1.1, and the driver has the rest
+    void *address = (void *)GetProcAddress(openglLibrary, name);
+    return address ? address : (void *)wglGetProcAddressPtr(name);
+}
+
+static const char *
+make_context(void)
+{
+    openglLibrary = LoadLibraryA("opengl32.dll");
+    HMODULE user = LoadLibraryA("user32.dll");
+    HMODULE gdi = LoadLibraryA("gdi32.dll");
+    if (!openglLibrary || !user || !gdi) {
+        return "Windows could not load opengl32.dll";
+    }
+#define LOAD(library, result, name, parameters)                                                                                            \
+    result(WINAPI *name##Ptr) parameters = (result(WINAPI *) parameters)(void *)GetProcAddress(library, #name)
+    LOAD(user, HWND, CreateWindowExA, (DWORD, LPCSTR, LPCSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID));
+    LOAD(user, HDC, GetDC, (HWND));
+    LOAD(gdi, int, ChoosePixelFormat, (HDC, const PIXELFORMATDESCRIPTOR *));
+    LOAD(gdi, BOOL, SetPixelFormat, (HDC, int, const PIXELFORMATDESCRIPTOR *));
+    LOAD(openglLibrary, HGLRC, wglCreateContext, (HDC));
+    LOAD(openglLibrary, BOOL, wglMakeCurrent, (HDC, HGLRC));
+#undef LOAD
+    wglGetProcAddressPtr = (wgl_get_proc_address)(void *)GetProcAddress(openglLibrary, "wglGetProcAddress");
+    if (!CreateWindowExAPtr || !GetDCPtr || !ChoosePixelFormatPtr || !SetPixelFormatPtr || !wglCreateContextPtr || !wglMakeCurrentPtr ||
+        !wglGetProcAddressPtr) {
+        return "Windows is missing a function that OpenGL needs";
+    }
+
+    // The window is never shown
+    HWND window = CreateWindowExAPtr(0, "STATIC", "ssbump", WS_OVERLAPPEDWINDOW, 0, 0, 16, 16, NULL, NULL, NULL, NULL);
+    HDC dc = window ? GetDCPtr(window) : NULL;
+    PIXELFORMATDESCRIPTOR format;
+    memset(&format, 0, sizeof(format));
+    format.nSize = sizeof(format);
+    format.nVersion = 1;
+    format.dwFlags = PFD_DRAW_TO_WINDOW | PFD_SUPPORT_OPENGL | PFD_DOUBLEBUFFER;
+    format.cColorBits = 32;
+    int pixelFormat = dc ? ChoosePixelFormatPtr(dc, &format) : 0;
+    if (!pixelFormat || !SetPixelFormatPtr(dc, pixelFormat, &format)) {
+        return "Windows could not make a window for OpenGL";
+    }
+    HGLRC context = wglCreateContextPtr(dc);
+    return context && wglMakeCurrentPtr(dc, context) ? NULL : "Windows could not start OpenGL";
+}
+#else
+#define GL_CALL
+static void *(*eglGetProcAddressPtr)(const char *);
+
+static void *
+load_gl(const char *name)
+{
+    return eglGetProcAddressPtr(name);
+}
+
+static const char *
+make_context(void)
+{
+    void *egl = dlopen("libEGL.so.1", RTLD_NOW);
+    if (!egl) {
+        return "libEGL.so.1 is not installed";
+    }
+#define LOAD(result, name, parameters) result(*name##Ptr) parameters = (result(*) parameters)dlsym(egl, #name)
+    LOAD(void *, eglGetDisplay, (void *));
+    LOAD(unsigned, eglInitialize, (void *, int32_t *, int32_t *));
+    LOAD(unsigned, eglTerminate, (void *));
+    LOAD(unsigned, eglBindAPI, (unsigned));
+    LOAD(void *, eglCreateContext, (void *, void *, void *, const int32_t *));
+    LOAD(unsigned, eglMakeCurrent, (void *, void *, void *, void *));
+#undef LOAD
+    eglGetProcAddressPtr = (void *(*)(const char *))dlsym(egl, "eglGetProcAddress");
+    if (!eglGetDisplayPtr || !eglInitializePtr || !eglTerminatePtr || !eglBindAPIPtr || !eglCreateContextPtr || !eglMakeCurrentPtr ||
+        !eglGetProcAddressPtr) {
+        return "libEGL.so.1 is missing a function";
+    }
+
+    // Asks for the graphics cards themselves, which works without a desktop. Mesa's software renderer comes last in the list.
+    void *devices[16];
+    int32_t deviceCount = 0;
+    unsigned (*queryDevices)(int32_t, void **, int32_t *) =
+        (unsigned (*)(int32_t, void **, int32_t *))eglGetProcAddressPtr("eglQueryDevicesEXT");
+    void *(*getPlatformDisplay)(unsigned, void *, const int32_t *) =
+        (void *(*)(unsigned, void *, const int32_t *))eglGetProcAddressPtr("eglGetPlatformDisplayEXT");
+    if (!queryDevices || !getPlatformDisplay || !queryDevices(16, devices, &deviceCount)) {
+        deviceCount = 0;
+    }
+
+    // EGL_CONTEXT_MAJOR_VERSION, EGL_CONTEXT_MINOR_VERSION and EGL_NONE
+    static const int32_t attributes[] = {0x3098, 4, 0x30FB, 3, 0x3038};
+    for (int32_t i = 0; i <= deviceCount; ++i) {
+        // EGL_PLATFORM_DEVICE_EXT, and after the last device whatever the desktop uses
+        void *display = i < deviceCount ? getPlatformDisplay(0x313F, devices[i], NULL) : eglGetDisplayPtr(NULL);
+        if (!display || !eglInitializePtr(display, NULL, NULL)) {
+            continue;
+        }
+        void *context = eglBindAPIPtr(0x30A2) ? eglCreateContextPtr(display, NULL, NULL, attributes) : NULL; // EGL_OPENGL_API
+        if (context && eglMakeCurrentPtr(display, NULL, NULL, context)) {
+            return NULL;
+        }
+        eglTerminatePtr(display);
+    }
+    return "no graphics driver with OpenGL 4.3 was found";
+}
+#endif
+
+// Returns NULL after printing why it failed
+static sisb_gpu *
+open_gpu(void)
+{
+    sisb_gpu *gpu = NULL;
+    const char *error = make_context();
+    if (!error) {
+        gpu = sisb_gpu_create(load_gl, &error);
+    }
+    if (!gpu) {
+        fprintf(stderr, "--gpu needs a graphics card and driver with OpenGL 4.3, and cannot start: %s\n", error);
+        return NULL;
+    }
+    // Says which one it is, because it can also be a slow software renderer
+    const unsigned char *(GL_CALL *getString)(unsigned) = (const unsigned char *(GL_CALL *)(unsigned))load_gl("glGetString");
+    const unsigned char *name = getString ? getString(0x1F01) : NULL; // GL_RENDERER
+    printf("Baking on %s\n", name ? (const char *)name : "the GPU");
+    return gpu;
+}
+
+static void
+close_gpu(sisb_gpu *gpu)
+{
+    sisb_gpu_destroy(gpu);
+}
+#else
+static sisb_gpu *
+open_gpu(void)
+{
+    fprintf(stderr, "--gpu is not in this build of ssbump. It needs OpenGL 4.3, which macOS does not have\n");
+    return NULL;
+}
+
+static void
+close_gpu(sisb_gpu *gpu)
+{
+    (void)gpu;
+}
+#endif
+
+// Returns pixels that you free with free(), or NULL with the reason in "error". "gpu" is NULL to use the CPU.
+static uint32_t *
+bake_heights(sisb_gpu *gpu, const float *heights, int32_t w, int32_t h, const sisb_options *options, const char **error)
+{
+#if SSBUMP_USE_GPU
+    if (gpu) {
+        uint32_t *result = sisb_gpu_ssbump_from_heights(gpu, heights, w, h, options);
+        *error = sisb_gpu_error(gpu);
+        return result;
+    }
+#endif
+    (void)gpu;
+    *error = "out of memory";
+    return sisb_ssbump_from_heights(heights, w, h, options);
+}
+
 static void
 write_bytes(void *file, void *data, int size)
 {
@@ -273,9 +468,9 @@ save_image(const char *path, uint32_t *pixels, int32_t w, int32_t h, int keepAlp
     return ok;
 }
 
-// "occlusionPath" is an ambient occlusion map to bake in, or NULL
+// "gpu" is NULL to use the CPU. "occlusionPath" is an ambient occlusion map to bake in, or NULL.
 static int
-bake_file(const char *input, const char *output, const char *occlusionPath, const sisb_options *options)
+bake_file(sisb_gpu *gpu, const char *input, const char *output, const char *occlusionPath, const sisb_options *options)
 {
     if (is_same_file(input, output)) {
         fprintf(stderr, "%s: the output would replace the height map\n", input);
@@ -325,9 +520,10 @@ bake_file(const char *input, const char *output, const char *occlusionPath, cons
     }
 
     int ok = 0;
-    uint32_t *ssbump = sisb_ssbump_from_heights(heights, w, h, &withMap);
+    const char *error;
+    uint32_t *ssbump = bake_heights(gpu, heights, w, h, &withMap, &error);
     if (!ssbump) {
-        fprintf(stderr, "%s: out of memory\n", input);
+        fprintf(stderr, "%s: %s\n", input, error);
     } else if (save_image(output, ssbump, w, h, options->occlusionInAlpha)) {
         printf("%s -> %s (%dx%d)\n", input, output, (int)w, (int)h);
         ok = 1;
@@ -340,7 +536,7 @@ bake_file(const char *input, const char *output, const char *occlusionPath, cons
 
 // Bakes "wall.png" to "wall-ssbump.tga", like Valve's height2ssbump
 static int
-bake_to_default_name(const char *input, const char *occlusionPath, const sisb_options *options)
+bake_to_default_name(sisb_gpu *gpu, const char *input, const char *occlusionPath, const sisb_options *options)
 {
     static const char suffix[] = "-ssbump.tga";
     size_t length = (size_t)(find_extension(input) - input);
@@ -351,7 +547,7 @@ bake_to_default_name(const char *input, const char *occlusionPath, const sisb_op
     }
     memcpy(output, input, length);
     memcpy(output + length, suffix, sizeof(suffix));
-    int ok = bake_file(input, output, occlusionPath, options);
+    int ok = bake_file(gpu, input, output, occlusionPath, options);
     free(output);
     return ok;
 }
@@ -364,7 +560,8 @@ main(int argc, char **argv)
     const char *occlusionPath = NULL;
     const char *occlusionSetting = NULL; // The last option that changes the ambient occlusion
     const char *occlusionSearch = NULL;  // The last one that does nothing with an ambient occlusion map
-    int inputCount = 0;                  // Inputs are moved to the front of argv
+    int useGpu = 0;
+    int inputCount = 0; // Inputs are moved to the front of argv
 
     for (int i = 1; i < argc; ++i) {
         const char *name = argv[i];
@@ -380,6 +577,9 @@ main(int argc, char **argv)
         } else if (!strcmp(name, "--version")) {
             printf("ssbump %s, with si_ssbump %d.%d\n", SSBUMP_VERSION, SISB_VERSION_MAJOR, SISB_VERSION_MINOR);
             return 0;
+        } else if (!strcmp(name, "--gpu")) {
+            useGpu = 1;
+            continue;
         } else if (!strcmp(name, "--wrap")) {
             options.edge = sisb_edge_wrap;
             continue;
@@ -468,9 +668,15 @@ main(int argc, char **argv)
         options.occlusionInAlpha = 1;
     }
 
+    sisb_gpu *gpu = NULL;
+    if (useGpu && !(gpu = open_gpu())) {
+        return 1;
+    }
     int failed = 0;
     for (int i = 0; i < inputCount; ++i) {
-        failed |= output ? !bake_file(argv[i], output, occlusionPath, &options) : !bake_to_default_name(argv[i], occlusionPath, &options);
+        failed |= output ? !bake_file(gpu, argv[i], output, occlusionPath, &options)
+                         : !bake_to_default_name(gpu, argv[i], occlusionPath, &options);
     }
+    close_gpu(gpu);
     return failed;
 }

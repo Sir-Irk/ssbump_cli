@@ -23,6 +23,7 @@ On other systems, [build it](#building) from the source.
 | Option | What it does |
 | --- | --- |
 | `-o`, `--output <file>` | Where to write the SSBUMP. Only for a single height map |
+| `--gpu` | Bakes on the graphics card. [See below](#baking-on-the-graphics-card) |
 | `--scale <number>` | Depth. At 1, white is 8 pixels above black. Negative sinks bright areas. Default 1 |
 | `--heights <source>` | Where the image keeps its heights: `luminance`, `red` or `alpha`. Default `luminance` |
 | `--wrap` | For textures that tile. Continues past the border from the opposite side |
@@ -69,6 +70,27 @@ ssbump wall.tga --valve 8
 
 The result is close but not identical. Valve's output is shifted by half a pixel, has some noise and keeps the heights in alpha.
 
+### Baking on the graphics card
+
+```
+ssbump *.png --gpu
+```
+
+`--gpu` works with all the other options, and the result is normally within 1 or 2 out of 255 of the CPU. It needs OpenGL 4.3, so it does not work on macOS. If it cannot start, it says why and bakes nothing.
+
+Starting OpenGL takes a moment on every run, so small maps are quicker without it. These are the times of the whole command, with loading and saving, on a Ryzen 5 5600X and a Radeon RX 6800 XT on Linux:
+
+| Height map | CPU | `--gpu` |
+| --- | --- | --- |
+| 256x256 | 0.02 s | 0.04 s |
+| 512x512 | 0.08 s | 0.05 s |
+| 2048x2048 | 1.0 s | 0.15 s |
+| 2048x2048 with `--ao --directions 32 --samples 32` | 4.2 s | 0.18 s |
+| 4096x4096 | 5.2 s | 0.47 s |
+| Ten of 1024x1024 | 3.3 s | 0.24 s |
+
+It prints the name of the graphics card. If that is `llvmpipe`, there is no usable graphics driver and it runs on the CPU after all.
+
 ### Building
 
 Any C compiler works, and there is nothing else to install:
@@ -83,7 +105,9 @@ With MSVC, from a developer command prompt:
 cl /O2 ssbump.c
 ```
 
-`sh tests/test.sh ./ssbump` runs the tests.
+On Linux with a glibc older than 2.34, add `-ldl`. `-DSSBUMP_USE_GPU=0` leaves out `--gpu`.
+
+`sh tests/test.sh ./ssbump` runs the tests. Add `gpu` at the end to test `--gpu` too.
 
 ### License
 

@@ -49,10 +49,32 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
-      - name: Build and test, also with the sanitizers
+      # The sanitizers would also report memory that a graphics driver never frees, so the job below tries them with --gpu
+      - name: Build and test, also with the sanitizers and without the GPU version
         run: |
-          for cc in "gcc -O2" "clang -O2" "gcc -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all"; do
+          for cc in "gcc -O2" "clang -O2" "gcc -O2 -DSSBUMP_USE_GPU=0" "gcc -O1 -g -DSSBUMP_USE_GPU=0 -fsanitize=address,undefined -fno-sanitize-recover=all"; do
             echo "--- $cc"
             $cc -std=c99 -Wall -Wextra ssbump.c -o ssbump -lm
             sh tests/test.sh ./ssbump
+          done
+
+  gpu:
+    name: GPU version on a software driver
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Mesa
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -yq libegl1 libegl-mesa0 libgl1-mesa-dri
+      - name: Compare --gpu with the CPU
+        env:
+          LIBGL_ALWAYS_SOFTWARE: 1
+          ASAN_OPTIONS: detect_leaks=0
+        run: |
+          for flags in -O2 "-O1 -g -fsanitize=address,undefined -fno-sanitize-recover=all"; do
+            echo "--- gcc $flags"
+            gcc -std=c99 -Wall -Wextra $flags ssbump.c -o ssbump -lm
+            sh tests/test.sh ./ssbump gpu
           done
