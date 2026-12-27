@@ -70,7 +70,7 @@ static const char *helpText =
     "Reads PNG, TGA, JPG, BMP, PSD, HDR and more, with 8 or 16 bits. \"wall.png\" is baked to \"wall-ssbump.tga\".\n"
     "\n"
     "  -o, --output <file>   Where to write the SSBUMP, as .tga or .png. Only for a single height map\n"
-    "  --gpu                 Bake on the graphics card. Needs OpenGL 4.3. Worth it for large maps, high quality or many files\n"
+    "  --gpu                 Bake on the graphics card, which is much quicker for large maps. Needs OpenGL 4.3\n"
     "\n"
     "  --scale <number>      Depth. At 1, white is 8 pixels above black. Negative sinks bright areas. Default 1\n"
     "  --heights <source>    Where the image keeps its heights: luminance, red or alpha. Default luminance\n"
